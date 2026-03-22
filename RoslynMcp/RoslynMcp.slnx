@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RoslynMcp.Core/RoslynMcp.Core.csproj" />
+    <Project Path="src/RoslynMcp.Server/RoslynMcp.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/RoslynMcp.Tests/RoslynMcp.Tests.csproj" />
+  </Folder>
+</Solution>
