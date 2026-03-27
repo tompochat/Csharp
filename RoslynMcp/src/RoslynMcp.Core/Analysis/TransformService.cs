@@ -100,13 +100,11 @@ public sealed class TransformService(WorkspaceManager workspaceManager)
 
     // ─── Match collection ─────────────────────────────────────────────────────
 
-    private static async Task<List<TransformMatch>> FindMatchesAsync(
+    private async Task<List<TransformMatch>> FindMatchesAsync(
         string filePath, PatternTemplate template, CancellationToken ct)
     {
-        var source = await File.ReadAllTextAsync(filePath, ct);
-        var root = await CSharpSyntaxTree
-            .ParseText(source, new CSharpParseOptions(LanguageVersion.Latest), filePath)
-            .GetRootAsync(ct);
+        var tree = await workspaceManager.GetSyntaxTreeAsync(filePath, ct);
+        var root = await tree.GetRootAsync(ct);
 
         var matches = CollectNonNestedMatches(root, template);
 
@@ -128,10 +126,8 @@ public sealed class TransformService(WorkspaceManager workspaceManager)
 
     private async Task<string?> ApplyAsync(string filePath, PatternTemplate template, CancellationToken ct)
     {
-        var source = await File.ReadAllTextAsync(filePath, ct);
-        var root = await CSharpSyntaxTree
-            .ParseText(source, new CSharpParseOptions(LanguageVersion.Latest), filePath)
-            .GetRootAsync(ct);
+        var tree = await workspaceManager.GetSyntaxTreeAsync(filePath, ct);
+        var root = await tree.GetRootAsync(ct);
 
         var matches = CollectNonNestedMatches(root, template);
         if (matches.Count == 0) return null;

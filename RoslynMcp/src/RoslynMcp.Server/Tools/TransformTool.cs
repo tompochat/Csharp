@@ -18,19 +18,9 @@ public sealed class TransformTool(TransformService transformService)
 
     [McpServerTool(Name = "transform")]
     [Description(
-        "Pattern-based search-and-replace across C# files using AST-aware structural matching. " +
-        "Finds all occurrences of a C# expression or statement matching the 'from' pattern, " +
-        "then rewrites them using the 'to' pattern. " +
-        "'from' and 'to' are valid C# with {placeholder} wildcards that bind to any expression. " +
-        "Examples: from='{obj}.GetById({id})' to='{obj}.FindByIdAsync({id})'. " +
-        "         from='new {Type}({arg})' to='Create<{Type}>({arg})'. " +
-        "         from='return {x} ?? {y}' to='return {x} ?? throw new InvalidOperationException()'. " +
-        "Limitation: {placeholder} binds to a single expression — it cannot match " +
-        "variable-length argument lists or identifier tokens (variable/method names). " +
-        "Set dryRun=true to preview all matches without writing any files. " +
-        "The 'file' parameter accepts a path or a glob pattern (e.g. 'src/**/*.cs'). " +
-        "Results are paginated; totalMatches always reflects the full count across all files. " +
-        "A git safety warning is included when uncommitted changes are detected.")]
+        "AST-aware structural search-and-replace across C# files. " +
+        "Use {placeholder} wildcards in 'from'/'to' patterns (e.g. from='{obj}.GetById({id})' to='{obj}.FindByIdAsync({id})'). " +
+        "Each {placeholder} binds a single expression. Use dryRun=true to preview. Accepts glob patterns for file.")]
     public async Task<string> TransformAsync(
         [Description("Path or glob pattern targeting the C# file(s), e.g. 'src/**/*.cs'.")] string file,
         [Description("C# pattern to find, with {placeholder} wildcards. E.g. '{obj}.GetById({id})'.")] string from,

@@ -11,6 +11,8 @@ public sealed record ProcessResult(int ExitCode, string Stdout, string Stderr);
 /// </summary>
 public static class ProcessRunner
 {
+    private static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(3);
+
     public static async Task<ProcessResult> RunAsync(
         string executable,
         IEnumerable<string> args,
@@ -31,18 +33,32 @@ public static class ProcessRunner
             psi.ArgumentList.Add(arg);
 
         using var process = new Process { StartInfo = psi };
-        var stdout = new StringBuilder();
-        var stderr = new StringBuilder();
-
-        process.OutputDataReceived += (_, e) => { if (e.Data is not null) stdout.AppendLine(e.Data); };
-        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) stderr.AppendLine(e.Data); };
 
         process.Start();
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
 
-        await process.WaitForExitAsync(ct);
+        // Read stdout and stderr concurrently BEFORE waiting for exit.
+        // The previous pattern (BeginOutputReadLine + WaitForExitAsync) deadlocks
+        // on Windows when the subprocess output exceeds the OS pipe buffer size.
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(DefaultTimeout);
+        var token = timeoutCts.Token;
 
-        return new ProcessResult(process.ExitCode, stdout.ToString(), stderr.ToString());
+        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(token);
+        Task<string> stdeerTask = process.StandardError.ReadToEndAsync(token);
+
+        try
+        {
+            await Task.WhenAll(stdoutTask, stdeerTask);
+            await process.WaitForExitAsync(token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Timeout expired (not caller cancellation) — kill the process
+            try { process.Kill(entireProcessTree: true); } catch { /* best-effort */ }
+            throw new TimeoutException(
+                $"Process '{executable}' exceeded the {DefaultTimeout.TotalSeconds}s timeout and was killed.");
+        }
+
+        return new ProcessResult(process.ExitCode, stdoutTask.Result, stdeerTask.Result);
     }
 }

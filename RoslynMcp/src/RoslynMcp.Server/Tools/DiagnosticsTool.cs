@@ -18,10 +18,8 @@ public sealed class DiagnosticsTool(DiagnosticsService diagnosticsService)
 
     [McpServerTool(Name = "diagnostics")]
     [Description(
-        "Run Roslyn analyzers on a C# file and return a list of diagnostics (errors, warnings, style suggestions). " +
-        "CS* errors come from the Roslyn compiler. IDE* and CA* style issues come from dotnet format — a project " +
-        "file must exist in a parent directory for those to work. " +
-        "Supports pagination via maxResults and offset. The total field always reflects the full count.")]
+        "Returns compiler errors (CS*) and style issues (IDE*/CA*) for a C# file. " +
+        "Use to discover diagnostic IDs for apply_fix. Requires a .cs file inside a project.")]
     public async Task<string> DiagnoseAsync(
         [Description("Path to the .cs file to analyze.")] string file,
         [Description("Optional severity filter: 'error', 'warning', or 'suggestion'.")] string? severity = null,

@@ -84,16 +84,58 @@ public sealed class DiagnosticsService(WorkspaceManager workspaceManager)
     private async Task<IEnumerable<DiagnosticItem>> GetRoslynDiagnosticsAsync(
         string fullPath, CancellationToken ct)
     {
+        var projectOrSln = WorkspaceDiscovery.FindNearestProjectOrSolution(fullPath);
+        if (projectOrSln is not null)
+        {
+            try
+            {
+                return await GetRoslynDiagnosticsViaMSBuildAsync(fullPath, projectOrSln, ct);
+            }
+            catch
+            {
+                // Fall through to single-file compilation
+            }
+        }
+
         var (tree, compilation) = await workspaceManager.GetSingleFileCompilationAsync(fullPath, ct);
-
-        // Syntax diagnostics (parsing errors - always available)
         var syntaxDiags = tree.GetDiagnostics(ct);
-
-        // Semantic diagnostics (requires compilation)
         var model = compilation.GetSemanticModel(tree);
         var semanticDiags = model.GetDiagnostics(cancellationToken: ct);
 
         return syntaxDiags.Concat(semanticDiags)
+            .Where(d => d.Severity != DiagnosticSeverity.Hidden)
+            .Select(ToItem);
+    }
+
+    private async Task<IEnumerable<DiagnosticItem>> GetRoslynDiagnosticsViaMSBuildAsync(
+        string fullPath, string projectOrSln, CancellationToken ct)
+    {
+        var (solution, _) = await workspaceManager.GetOrLoadSolutionAsync(projectOrSln, ct);
+
+        var normalizedPath = Path.GetFullPath(fullPath);
+        Document? document = null;
+        foreach (var docId in solution.GetDocumentIdsWithFilePath(normalizedPath))
+        {
+            document = solution.GetDocument(docId);
+            if (document is not null) break;
+        }
+
+        if (document is null)
+        {
+            var (tree, compilation) = await workspaceManager.GetSingleFileCompilationAsync(fullPath, ct);
+            var syntaxDiags = tree.GetDiagnostics(ct);
+            var model = compilation.GetSemanticModel(tree);
+            var semanticDiags = model.GetDiagnostics(cancellationToken: ct);
+            return syntaxDiags.Concat(semanticDiags)
+                .Where(d => d.Severity != DiagnosticSeverity.Hidden)
+                .Select(ToItem);
+        }
+
+        var semanticModel = await document.GetSemanticModelAsync(ct);
+        if (semanticModel is null)
+            return [];
+
+        return semanticModel.GetDiagnostics(cancellationToken: ct)
             .Where(d => d.Severity != DiagnosticSeverity.Hidden)
             .Select(ToItem);
     }

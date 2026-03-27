@@ -37,45 +37,35 @@ What we explicitly **don't** take from SharpToolsMCP:
 - Their full IDE scope (member add/overwrite/move/rename) — overkill for our focused use case
 - Their Git auto-commit on every change — overkill, but we adopt a lighter **git safety check** before mutations
 
-## Architecture
+## Architecture (Refocused — 6 Semantic Tools)
 
 ```
-┌─────────────────────────────────────────────────┐
-│  AI Agent (opencode / Claude Code)              │
-│  - Understands user intent                      │
-│  - Decides which transformation to apply        │
-│  - Calls roslyn-mcp tools (auto-discovered)     │
-│  - Verifies results                             │
-└──────────────┬──────────────────────────────────┘
+┌──────────────────────────────────────────────────┐
+│  AI Agents + Rules                               │
+│  ├── Cursor + .cursor/rules/roslyn-mcp.mdc       │
+│  ├── Claude Code + CLAUDE.md                     │
+│  └── OpenCode + docs/opencode-instructions.md    │
+└──────────────┬───────────────────────────────────┘
                │ MCP stdio protocol
                ▼
-┌─────────────────────────────────────────────────┐
-│  roslyn-mcp Server                              │
-│                                                 │
-│  Tools:                                         │
-│  ├── diagnostics      (list issues in a file)   │
-│  ├── find             (find pattern matches)    │
-│  ├── find_references  (find symbol usages)      │
-│  ├── apply_fix        (apply a Roslyn code fix) │
-│  ├── transform        (pattern replacement)     │
-│  ├── inspect          (show syntax tree/types)  │
-│  └── verify_build     (full compilation check)  │
-│                                                 │
-│  Design Principles:                             │
-│  - Lightweight validation after every mutation  │
-│  - FQN fuzzy matching for symbol resolution     │
-│  - Token-efficient output (stripped indentation)│
-│  - Syntax-tree-aware patterns (not regex)       │
-│  - File glob support for multi-file operations  │
-│  - Git safety check before every mutation       │
-│                                                 │
-│  Powered by: Roslyn APIs + dotnet format        │
-│  - Microsoft.CodeAnalysis.CSharp                │
-│  - Microsoft.CodeAnalysis.CSharp.Workspaces     │
-│  - Microsoft.CodeAnalysis.Workspaces.MSBuild    │
-│  - ModelContextProtocol SDK                     │
-│  - dotnet format (runtime dependency for IDE*)  │
-└─────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────┐
+│  roslyn-mcp Server — 6 MCP Tools                 │
+│                                                  │
+│  Tools (active):                                 │
+│  ├── get_completions  (type member lookup) [NEW] │
+│  ├── rename           (semantic rename)   [NEW]  │
+│  ├── find_references  (symbol usages)            │
+│  ├── transform        (pattern replacement)      │
+│  ├── apply_fix        (IDE*/CA* fixes)           │
+│  └── diagnostics      (errors & warnings)        │
+│                                                  │
+│  Removed from registration (still in Core):      │
+│  ├── inspect    → use Read + get_completions     │
+│  ├── find       → use ripgrep (rg)               │
+│  └── verify_build → use dotnet build via shell   │
+│                                                  │
+│  Powered by: Roslyn APIs + dotnet format         │
+└──────────────────────────────────────────────────┘
 ```
 
 ### Workspace Lifecycle Management
@@ -99,6 +89,8 @@ Managing the MSBuildWorkspace is a critical architectural concern. Loading it is
 **`DesignTimeBuild: true`:** MSBuildWorkspace must be created with `DesignTimeBuild: true` to correctly resolve types and references without executing build targets. Without this, type resolution is unreliable.
 
 ## MCP Tools — Detailed Specification
+
+> **Refocused (Phase 7+):** The active tool set is now 6 semantic tools. `inspect`, `find`, and `verify_build` remain in Core but are unregistered from the MCP server. See Phase 7 notes below.
 
 ### Design Principles Applied to All Tools
 
@@ -505,6 +497,54 @@ If the `file` refers to a compiled-only assembly (no source available), the tool
 - **Total tests**: 94 (85 Phase 1–5 + 9 Phase 6)
 - **Task #11 closed**: "Wire up FindTool and FindReferencesTool" — confirmed complete since Phase 2
 
+### Phase 7: Refocus — New Tools + Rewire Server ✅ COMPLETE
+
+**Guiding principle:** Every tool must pass the test "Can the agent achieve the same result with shell access and file reading?" If yes, cut it.
+
+**7a. `get_completions` tool (highest impact):**
+- `CompletionService` — Mode A (by type name) and Mode B (by file position)
+- Uses `MSBuildWorkspace` for full semantic resolution including NuGet/framework types
+- Returns type members (methods, properties, fields, events), base types, and interface hierarchy
+- `CompletionResult` and `CompletionCandidatesResult` models
+- `CompletionsTool` MCP server wrapper
+- 10 tests passing
+
+**7b. `rename` tool:**
+- `RenameService` — uses `Renamer.RenameSymbolAsync` for solution-wide semantic rename
+- Symbol resolution via `FqnFuzzyMatcher` (supports partial names)
+- DiffPlex diffs, git safety check, post-rename syntax validation
+- `RenameResult` model, `RenameTool` MCP server wrapper
+- 6 tests passing
+
+**7c. Rewire `Program.cs`:**
+- Added `CompletionsTool` and `RenameTool` to MCP server registration
+- Removed `InspectTool`, `FindTool`, `VerifyBuildTool` from registration (code remains in Core)
+- Shortened all 6 tool `[Description]` attributes to ~80 tokens each
+- Registered `CompletionService` and `RenameService` as singletons
+
+### Phase 8: Fix Existing Issues ✅ COMPLETE
+
+- **8a. DiagnosticsService**: Now uses `MSBuildWorkspace` for CS* diagnostics when a project is discoverable, falling back to single-file compilation only when no project exists. Eliminates false-positive CS* errors from missing NuGet references.
+- **8b. TransformService**: `FindMatchesAsync` and `ApplyAsync` now use `WorkspaceManager.GetSyntaxTreeAsync()` instead of direct `File.ReadAllTextAsync` + `CSharpSyntaxTree.ParseText`, leveraging the cache.
+- **8c. ApplyFixService**: Dry-run file restore is now wrapped in `try/finally` to prevent file corruption if an error occurs between format and restore.
+- **8d. `{placeholder}` docs**: Tool description and agent-skill.md clarify that `{placeholder}` matches a **single expression** only, not argument lists.
+
+### Phase 9: Agent Rules ✅ COMPLETE
+
+**Why rules are mandatory:** Agents default to grep+edit and don't know when MCP tools would be better. Trigger-based rules auto-inject when the agent works on C# files.
+
+- `.cursor/rules/roslyn-mcp.mdc` — auto-attached for `**/*.cs`, `**/*.csproj`, `**/*.sln`
+- `CLAUDE.md` — Claude Code instructions at project root, includes build-fail-fix loop
+- `docs/opencode-instructions.md` — OpenCode agent instructions
+
+### Phase 10: Documentation Update ✅ COMPLETE
+
+- Rewrote `docs/agent-skill.md` for the 6-tool set with decision tree, common workflows, and tips
+- Updated `roslyn-mcp-plan.md` to reflect refocused architecture
+- All tool descriptions shortened to ~80 tokens each
+
+**Total tests:** 110 (94 Phase 1–6 + 16 Phase 7–8)
+
 ---
 
 ## Technical Notes
@@ -597,39 +637,54 @@ If (2) is true, the response includes `"gitWarning": "file has uncommitted chang
 ### Project Structure
 ```
 RoslynMcp/
-├── RoslynMcp.sln
+├── RoslynMcp.slnx
+├── .cursor/rules/
+│   └── roslyn-mcp.mdc               # Cursor agent rules (auto-attached for *.cs)
+├── CLAUDE.md                         # Claude Code agent rules
+├── docs/
+│   ├── agent-skill.md                # Deep reference (workflows, decision tree)
+│   └── opencode-instructions.md      # OpenCode agent rules
 ├── src/
-│   ├── RoslynMcp.Core/              # Shared Roslyn logic
+│   ├── RoslynMcp.Core/
 │   │   ├── Workspace/
-│   │   │   ├── WorkspaceManager.cs       # Lifecycle, caching, auto-discovery
-│   │   │   └── SolutionRefresher.cs      # Cache invalidation after mutations
+│   │   │   ├── WorkspaceManager.cs       # SyntaxTree + MSBuildWorkspace cache
+│   │   │   └── WorkspaceDiscovery.cs     # Auto-discover .csproj/.sln from file path
 │   │   ├── Analysis/
-│   │   │   ├── DiagnosticsService.cs     # CS*/CA* via Roslyn, IDE* via dotnet format
-│   │   │   ├── PatternFinder.cs          # AST pattern matching with {placeholder}
+│   │   │   ├── CompletionService.cs      # [NEW] Type member lookup (Mode A + B)
+│   │   │   ├── RenameService.cs          # [NEW] Solution-wide semantic rename
+│   │   │   ├── DiagnosticsService.cs     # CS*/CA* via MSBuild, IDE* via dotnet format
 │   │   │   ├── ReferenceFinder.cs        # SymbolFinder wrappers (all 5 kinds)
-│   │   │   └── SyntaxInspector.cs        # Syntax tree + type info + decompiler fallback
-│   │   ├── Transformation/
-│   │   │   ├── CodeFixApplier.cs         # apply_fix: IDE* via dotnet format, CA*/CS* via Roslyn
-│   │   │   ├── PatternTransformer.cs     # transform: AST match + substitute
-│   │   │   ├── PatternParser.cs          # {placeholder} template → wildcard AST
-│   │   │   └── LightweightValidator.cs   # semanticModel.GetDiagnostics() after mutations
+│   │   │   ├── ApplyFixService.cs        # apply_fix via dotnet format
+│   │   │   ├── TransformService.cs       # AST-aware pattern transform
+│   │   │   ├── PatternFinder.cs          # [unregistered] find by method/kind
+│   │   │   ├── SyntaxInspector.cs        # [unregistered] AST inspection
+│   │   │   └── VerifyBuildService.cs     # [unregistered] dotnet build wrapper
+│   │   ├── Transform/
+│   │   │   ├── PatternTemplate.cs        # {placeholder} → AST wildcard
+│   │   │   ├── PatternMatcher.cs         # Structural matching
+│   │   │   └── PatternSubstitutor.cs     # Replacement substitution
 │   │   ├── Resolution/
 │   │   │   └── FqnFuzzyMatcher.cs        # Partial name → exact Roslyn symbol
+│   │   ├── Models/
+│   │   │   ├── CompletionResult.cs       # [NEW] get_completions output
+│   │   │   ├── RenameResult.cs           # [NEW] rename output
+│   │   │   ├── FindReferencesResult.cs
+│   │   │   ├── TransformResult.cs
+│   │   │   ├── ApplyFixResult.cs
+│   │   │   └── DiagnosticsResult.cs
 │   │   └── Output/
-│   │       ├── TokenOptimizer.cs         # Strip leading indentation from snippets
-│   │       └── DiffFormatter.cs          # DiffPlex unified diff output
+│   │       ├── TokenOptimizer.cs
+│   │       └── ProcessRunner.cs
 │   │
-│   └── RoslynMcp.Server/            # MCP stdio server
-│       ├── Program.cs
-│       ├── Tools/
-│       │   ├── DiagnosticsTool.cs
-│       │   ├── FindTool.cs
-│       │   ├── FindReferencesTool.cs
-│       │   ├── ApplyFixTool.cs
-│       │   ├── TransformTool.cs
-│       │   ├── InspectTool.cs
-│       │   └── VerifyBuildTool.cs
-│       └── appsettings.json
+│   └── RoslynMcp.Server/
+│       ├── Program.cs                    # 6 tools registered
+│       └── Tools/
+│           ├── CompletionsTool.cs        # [NEW] get_completions
+│           ├── RenameTool.cs             # [NEW] rename
+│           ├── DiagnosticsTool.cs
+│           ├── FindReferencesTool.cs
+│           ├── ApplyFixTool.cs
+│           └── TransformTool.cs
 │
 └── tests/
     └── RoslynMcp.Tests/
@@ -674,194 +729,86 @@ Or with the published binary:
 
 ---
 
-## Agent Skill Specification
+## Agent Integration (Refocused)
 
-Place this in your agent's instruction directory (e.g., `AGENTS.md`, `.opencode/agent/roslyn.md`).
+Agent rules are auto-injected when the agent works on C# files. See:
+- **Cursor:** `.cursor/rules/roslyn-mcp.mdc`
+- **Claude Code:** `CLAUDE.md`
+- **OpenCode:** `docs/opencode-instructions.md`
+- **Deep reference:** `docs/agent-skill.md`
 
-### Skill File: `roslyn-transforms.md`
+### Decision Tree (for agents)
 
-```markdown
-# Roslyn Code Transformation Tool
-
-## When to Use This Skill
-
-Use `roslyn-mcp` tools instead of manually editing C# code whenever ANY of the following are true:
-
-- You need to apply the **same change more than 3 times** in a file
-- You need to apply a **code style rule** (IDE*, CA*, CS* diagnostics)
-- You need to **find all occurrences** of a pattern before deciding what to do
-- You need to **refactor a pattern** that repeats across a file (or multiple files)
-- You need to **understand the impact** of a change across the solution (find references)
-- The user asks to "replace all", "convert all", "change every", "migrate", "modernize", or "update all instances"
-- You're about to do a find-and-replace that is structural (not just a string swap)
-
-**IMPORTANT:** Do NOT try to manually rewrite large files. Manual editing of
-repetitive patterns across large files WILL result in missed instances and errors.
-
-## Decision Tree
-
-1. Is this a known Roslyn diagnostic? (IDE0008, IDE0063, CA1062, etc.)
-   → Use `roslyn-mcp apply_fix` with the diagnostic ID
-
-2. Is this a repeating code pattern I can describe structurally?
-   → Use `roslyn-mcp transform` with find/replace patterns
-
-3. Do I need to understand how many instances exist before acting?
-   → Use `roslyn-mcp find` or `roslyn-mcp diagnostics`
-
-4. Do I need to understand who calls a method/uses a type before changing it?
-   → Use `roslyn-mcp find_references` with kind="callers" or "references"
-
-5. Do I need to understand what implements an interface before changing it?
-   → Use `roslyn-mcp find_references` with kind="implementations" or "overrides"
-
-6. Do I need to understand the code structure to build a pattern?
-   → Use `roslyn-mcp inspect` to see the syntax tree
-
-7. Am I done with all transformations and need to confirm everything compiles?
-   → Use `roslyn-mcp verify_build` (only once at the end, not after each change)
-
-8. Is this a one-off, unique change?
-   → Edit manually as usual (roslyn-mcp is overkill for single edits)
-
-## Available Tools
-
-### Check for issues
-roslyn-mcp diagnostics — run analyzers, filter by severity or diagnostic ID
-
-### Find pattern occurrences (supports file globs)
-roslyn-mcp find — find by method call name, syntax kind, or template pattern
-
-### Find symbol references across solution
-roslyn-mcp find_references — find all usages of a symbol
-  kind: "references" | "callers" | "implementations" | "overrides" | "derived"
-  - Supports fuzzy/partial names (e.g., "GetById" instead of full FQN)
-  - Use BEFORE transforming to understand the blast radius
-
-### Apply built-in Roslyn fixes
-roslyn-mcp apply_fix — apply a known code fix (IDE*, CA*) to one or all instances
-  - Includes instant lightweight validation in the response
-
-### Apply custom transformations (supports file globs)
-roslyn-mcp transform — syntax-aware find/replace with {placeholder} patterns
-  - {expr}: any expression, {name}: any identifier, {args}: argument list, {stmt}: any statement
-  - Includes instant lightweight validation in the response
-  - Always dry-run first for custom transforms
-
-### Inspect code structure
-roslyn-mcp inspect — view syntax tree and resolved types for a line
-
-### Full build verification
-roslyn-mcp verify_build — run full dotnet build (EXPENSIVE — use only once at the end)
-
-## Common Roslyn Diagnostic IDs (Quick Reference)
-
-| ID | Description | Example |
-|---|---|---|
-| IDE0008 | Use explicit type instead of 'var' | `var x = ...` → `string x = ...` |
-| IDE0063 | Use simple using statement | `using (var x = ...) { }` → `using var x = ...;` |
-| IDE0066 | Use switch expression | `switch` statement → `switch` expression |
-| IDE0090 | Simplify new expression | `new List<int>()` → `new()` |
-| IDE0028 | Use collection initializers | multiple `.Add()` → initializer syntax |
-| IDE0300 | Use collection expression | `new List<int> { 1, 2 }` → `[1, 2]` |
-| IDE0290 | Use primary constructors | constructor + field → primary constructor |
-| IDE0057 | Use range operator | `.Substring(1, s.Length - 1)` → `s[1..]` |
-| IDE0003 | Remove this/Me qualification | `this.field` → `field` |
-| IDE0017 | Use object initializers | multiple property sets → object initializer |
-| IDE0019 | Use pattern matching (as/null) | `as` + null check → `is` pattern |
-| IDE0020 | Use pattern matching (is/cast) | `is` + cast → `is Type name` |
-| IDE0029 | Use coalesce expression | `x == null ? y : x` → `x ?? y` |
-| IDE0031 | Use null propagation | `if (x != null) x.Method()` → `x?.Method()` |
-| IDE0041 | Use is null check | `x == null` → `x is null` |
-| IDE0044 | Add readonly modifier | private field never reassigned → `readonly` |
-| IDE0270 | Use coalesce expression for nullable | null check + throw → `??` |
-| CA1062 | Validate arguments of public methods | missing null checks on params |
-| CA1822 | Mark members as static | method doesn't use instance state |
-
-## Workflow Pattern
-
-Always follow this order:
-
-1. **Diagnose/Find** — understand the scope first
-2. **Check impact** — use find_references if the change could break callers
-3. **Dry-run** — preview the changes before applying
-4. **Apply** — execute the transformation (lightweight validation is automatic)
-5. **Verify build** — run verify_build ONCE after all changes are done
 ```
+Need to...
+├── Know what members a type has? ──────────> get_completions
+├── Build failed with CS1061/CS0117? ───────> get_completions (look up the type)
+├── Rename a symbol across the solution? ───> rename (dryRun=true first)
+├── Find all callers/implementations? ──────> find_references
+├── Apply the same structural change ×N? ──> transform (dryRun=true first)
+├── Fix IDE*/CA* style diagnostics? ────────> diagnostics → apply_fix
+└── None of the above ─────────────────────> Use standard shell/file tools
+```
+
+### Build-Fail-Fix Loop (highest-impact workflow)
+
+```
+1. dotnet build → CS1061 on HttpClient
+2. get_completions(file="...", typeName="HttpClient")  # see actual members
+3. Fix the call to use the correct member
+4. dotnet build → success
+```
+
+### Common Roslyn Diagnostic IDs (Quick Reference)
+
+| ID | Description |
+|---|---|
+| IDE0008 | Use explicit type instead of 'var' |
+| IDE0063 | Use simple using statement |
+| IDE0066 | Use switch expression |
+| IDE0090 | Simplify new expression |
+| IDE0290 | Use primary constructors |
+| IDE0300 | Use collection expression |
+| CA1822 | Mark members as static |
 
 ---
 
 ## Practical Examples (End-to-End Agent Workflows)
 
-> **Note:** Examples show tool invocations in CLI-style shorthand for readability. In practice the agent calls these as MCP tool invocations with structured JSON parameters.
+### Example 1: Build fails — look up the correct API
 
-### Example 1: Replace synchronous repository calls with async
-
-```bash
-# Step 1: Check who calls GetById before changing it
-roslyn-tool find_references --symbol "UserService.GetById" --kind callers
-# → 8 callers across 3 files — all in the same project, safe to proceed
-
-# Step 2: Find all sync calls in the file
-roslyn-tool find UserService.cs --method-call "GetById"
-# → 47 matches
-
-# Step 3: Transform
-roslyn-tool transform UserService.cs \
-  --find "{expr}.GetById({args})" \
-  --replace "await {expr}.GetByIdAsync({args})" \
-  --dry-run
-# → Review unified diff, looks correct
-
-roslyn-tool transform UserService.cs \
-  --find "{expr}.GetById({args})" \
-  --replace "await {expr}.GetByIdAsync({args})"
-# → 47 transformations applied, 0 validation errors
-
-# Step 4: Verify build once
-roslyn-tool verify_build MyProject.csproj
+```
+1. dotnet build → CS1061: 'HttpClient' does not contain a definition for 'GetJson'
+2. get_completions(file="src/Svc.cs", typeName="HttpClient", filter="methods")
+   → GetAsync, GetStringAsync, PostAsync, ...
+3. Fix: change GetJson to GetStringAsync
+4. dotnet build → success
 ```
 
-### Example 2: Apply style fixes across the codebase
+### Example 2: Rename a method across the solution
 
-```bash
-# Check scope
-roslyn-tool diagnostics LargeFile.cs --id IDE0063
-# → 34 instances
-
-# Apply (delegates to dotnet format internally)
-roslyn-tool apply-fix LargeFile.cs --id IDE0063 --all
-# → 34 fixes applied, 0 validation errors
+```
+1. rename(symbol="GetById", newName="FindByIdAsync", file="src/Svc.cs", dryRun=true)
+   → preview: 23 locations across 5 files
+2. rename(symbol="GetById", newName="FindByIdAsync", file="src/Svc.cs")
+3. dotnet build
 ```
 
-### Example 3: Multi-file pattern replacement
+### Example 3: Bulk structural transform
 
-```bash
-# Transform across all service files at once
-roslyn-tool transform "src/Services/**/*.cs" \
-  --find "if ({expr} == null) throw new ArgumentNullException();" \
-  --replace "ArgumentNullException.ThrowIfNull({expr});" \
-  --dry-run
-# → 89 matches across 12 files, review diff
-
-roslyn-tool transform "src/Services/**/*.cs" \
-  --find "if ({expr} == null) throw new ArgumentNullException();" \
-  --replace "ArgumentNullException.ThrowIfNull({expr});"
-# → 89 transformations applied across 12 files
-
-roslyn-tool verify_build MyProject.csproj
+```
+1. transform(file="src/**/*.cs", from="{obj}.GetById({id})", to="{obj}.FindByIdAsync({id})", dryRun=true)
+   → 89 matches across 12 files
+2. transform(file="src/**/*.cs", from="{obj}.GetById({id})", to="{obj}.FindByIdAsync({id})")
+3. dotnet build
 ```
 
-### Example 4: Understand blast radius before a breaking change
+### Example 4: Check impact before changing a public API
 
-```bash
-# What implements IUserRepository before we change the interface?
-roslyn-tool find_references --symbol "IUserRepository" --kind implementations
-# → 3 implementations: UserRepository, CachedUserRepository, FakeUserRepository
-
-# Who calls GetById across the whole solution?
-roslyn-tool find_references --symbol "IUserRepository.GetById" --kind callers
-# → 23 callers in 8 files
-
-# Now safe to proceed with the transformation knowing the full scope
+```
+1. find_references(symbol="IUserRepository", kind="implementations")
+   → 3 implementations
+2. find_references(symbol="GetById", kind="callers")
+   → 23 callers in 8 files
+3. Proceed with rename/transform knowing the full scope
 ```

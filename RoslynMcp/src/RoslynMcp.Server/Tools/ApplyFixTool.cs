@@ -18,14 +18,8 @@ public sealed class ApplyFixTool(ApplyFixService applyFixService)
 
     [McpServerTool(Name = "apply_fix")]
     [Description(
-        "Apply a code style or analyzer fix to a C# file. " +
-        "Use the 'diagnostics' tool first to identify fixable issues. " +
-        "IDE* rules (e.g. IDE0001, IDE0008) are applied via 'dotnet format style'. " +
-        "CA* and other analyzer rules (e.g. CA1822) are applied via 'dotnet format analyzers'. " +
-        "Set dryRun=true to preview the diff without modifying the file. " +
-        "The response includes a +/- diff of all changed lines, a git warning if the file has " +
-        "uncommitted changes, and a post-fix syntax validation result. " +
-        "WARNING: Only one diagnostic ID is applied per call. For multiple issues, call repeatedly.")]
+        "Applies a code style/analyzer fix (IDE*/CA*) to a C# file via dotnet format. " +
+        "Use 'diagnostics' first to find the diagnostic ID. One ID per call. Use dryRun=true to preview.")]
     public async Task<string> ApplyFixAsync(
         [Description("Absolute path to the .cs file to fix.")] string file,
         [Description("Diagnostic ID to fix, e.g. 'IDE0008', 'IDE0055', 'CA1822'.")] string diagnosticId,

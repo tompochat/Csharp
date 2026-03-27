@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "roslyn": {
+      "type": "stdio",
+      "command": "C:\\Source\\Yoizen\\Csharp\\RoslynMcp\\src\\RoslynMcp.Server\\bin\\Release\\net8.0\\RoslynMcp.Server.exe"
+    }
+  }
+}

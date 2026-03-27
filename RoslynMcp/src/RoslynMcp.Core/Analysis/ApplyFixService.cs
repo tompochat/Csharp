@@ -45,33 +45,37 @@ public sealed class ApplyFixService(WorkspaceManager workspaceManager)
         // 4. Snapshot the original content so we can diff and (for dryRun) restore
         var originalContent = await File.ReadAllTextAsync(fullPath, ct);
 
-        // 5. Run dotnet format
-        var formatResult = await RunDotnetFormatAsync(projectPath, fullPath, diagnosticId, ct);
-        if (formatResult.ExitCode == 1)
-        {
-            // Restore file in case dotnet format partially wrote it before failing
-            await TryRestoreAsync(fullPath, originalContent);
-            return new ApplyFixResult(
-                DryRun: dryRun, FixesApplied: false, ResolvedFile: fullPath,
-                Diff: null, GitWarning: gitWarning, ValidationError: null,
-                Error: $"dotnet format failed (exit {formatResult.ExitCode}): {formatResult.Stderr.Trim()}");
-        }
-
-        // 6. Compute diff
-        var newContent = await File.ReadAllTextAsync(fullPath, ct);
-        var hasChanges = !string.Equals(originalContent, newContent, StringComparison.Ordinal);
-        var diff = hasChanges ? ComputeDiff(originalContent, newContent) : null;
-
-        // 7. dryRun → restore the original file
-        if (dryRun && hasChanges)
-            await File.WriteAllTextAsync(fullPath, originalContent, ct);
-
-        // 8. Post-fix validation (only for real applies that made changes)
+        // 5. Run dotnet format inside try/finally to guarantee restore on dryRun
+        string? diff = null;
+        bool hasChanges = false;
         string? validationError = null;
-        if (hasChanges && !dryRun)
+
+        try
         {
-            workspaceManager.Invalidate(fullPath);
-            validationError = await ValidateSyntaxAsync(fullPath, ct);
+            var formatResult = await RunDotnetFormatAsync(projectPath, fullPath, diagnosticId, ct);
+            if (formatResult.ExitCode == 1)
+            {
+                await TryRestoreAsync(fullPath, originalContent);
+                return new ApplyFixResult(
+                    DryRun: dryRun, FixesApplied: false, ResolvedFile: fullPath,
+                    Diff: null, GitWarning: gitWarning, ValidationError: null,
+                    Error: $"dotnet format failed (exit {formatResult.ExitCode}): {formatResult.Stderr.Trim()}");
+            }
+
+            var newContent = await File.ReadAllTextAsync(fullPath, ct);
+            hasChanges = !string.Equals(originalContent, newContent, StringComparison.Ordinal);
+            diff = hasChanges ? ComputeDiff(originalContent, newContent) : null;
+
+            if (hasChanges && !dryRun)
+            {
+                workspaceManager.Invalidate(fullPath);
+                validationError = await ValidateSyntaxAsync(fullPath, ct);
+            }
+        }
+        finally
+        {
+            if (dryRun)
+                await TryRestoreAsync(fullPath, originalContent);
         }
 
         return new ApplyFixResult(

@@ -18,15 +18,9 @@ public sealed class FindReferencesTool(ReferenceFinder referenceFinder)
 
     [McpServerTool(Name = "find_references")]
     [Description(
-        "Find all usages of a symbol (method, class, property, field) across a solution. " +
-        "Supports fuzzy/partial names — 'GetById' resolves to 'MyApp.Services.UserService.GetById(int)'. " +
-        "If the name is ambiguous, returns candidates for clarification. " +
-        "Kinds: 'references' (all usages), 'callers' (call sites), 'implementations' (interface impls), " +
-        "'overrides' (method overrides), 'derived' (subclasses/implementing types). " +
-        "Provide a 'file' near the code of interest for workspace auto-discovery. " +
-        "WARNING: The first call loads an MSBuildWorkspace — expect 10–30s on large solutions. " +
-        "Subsequent calls use the cached workspace. The 'workspaceLoadMs' field in the response " +
-        "indicates a cold-start load time.")]
+        "Finds all usages of a C# symbol across a solution using Roslyn semantic analysis. " +
+        "Supports partial names. Kinds: references, callers, implementations, overrides, derived. " +
+        "First call loads MSBuildWorkspace (~10-30s); subsequent calls use cache.")]
     public async Task<string> FindReferencesAsync(
         [Description("Partial or full symbol name, e.g. 'GetById', 'UserService.GetById'.")] string symbol,
         [Description("Reference kind: 'references' | 'callers' | 'implementations' | 'overrides' | 'derived'. Default: 'references'.")] string kind = "references",
