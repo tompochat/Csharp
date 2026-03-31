@@ -22,6 +22,7 @@ public sealed class CompletionServiceTests : IDisposable
     public void Dispose()
     {
         _workspaceManager.Dispose();
+        MsBuildRegistrationState.Clear();
         try { Directory.Delete(_tempDir, recursive: true); } catch { }
     }
 
@@ -201,6 +202,41 @@ public sealed class CompletionServiceTests : IDisposable
         Assert.Contains("not both", cr.Error);
     }
 
+    [Fact]
+    public async Task WorkspaceLoadFailure_ReturnsStructuredErrorDetails()
+    {
+        ServerRuntimeInfo.InitializeFromEntryAssembly();
+        MsBuildRegistrationState.SetSelection(
+            @"C:\sdk\9.0.100",
+            "dotnet_sdk",
+            "9.0.100");
+
+        var projectDir = Path.Combine(_tempDir, "BrokenProject");
+        Directory.CreateDirectory(projectDir);
+        var file = Path.Combine(projectDir, "Test.cs");
+        File.WriteAllText(file, "namespace Broken; public class C { }");
+        File.WriteAllText(Path.Combine(projectDir, "Broken.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>");
+
+        var rootCause = new InvalidOperationException("Mock inner workspace failure.");
+        var svc = new CompletionService(new ThrowingWorkspaceManager(
+            WorkspaceLoadException.Wrap(Path.Combine(projectDir, "Broken.csproj"), rootCause)));
+        var result = await svc.GetCompletionsAsync(file, typeName: "HttpClient");
+
+        var completion = Assert.IsType<CompletionResult>(result);
+        Assert.NotNull(completion.Error);
+        Assert.Equal("workspace_open_failed", completion.ErrorCode);
+        Assert.Contains("Mock inner workspace failure", completion.InnerError);
+        Assert.Contains("Mock inner workspace failure", completion.ExceptionDetail);
+        Assert.Equal(@"C:\sdk\9.0.100", completion.MsBuildPath);
+        Assert.Equal("dotnet_sdk", completion.MsBuildSource);
+        Assert.Equal("9.0.100", completion.MsBuildVersion);
+        Assert.NotNull(completion.Hint);
+        Assert.Contains("ROSLYN_MCP_MSBUILD_PATH", completion.Hint);
+        Assert.NotNull(completion.ServerVersion);
+        Assert.NotNull(completion.ServerProcessId);
+        Assert.NotNull(completion.ServerStartedAtUtc);
+    }
+
     // ─── Helpers ─────────────────────────────────────────────────────────────
 
     private static Solution BuildSolution(params (string FileName, string Code)[] files)
@@ -329,5 +365,12 @@ public sealed class CompletionServiceTests : IDisposable
             BaseTypes: baseTypes,
             Members: new CompletionMembers(methods, properties, fields, events),
             TotalMembers: methods.Count + properties.Count + fields.Count + events.Count);
+    }
+
+    private sealed class ThrowingWorkspaceManager(WorkspaceLoadException ex) : IWorkspaceManager
+    {
+        public Task<(Solution Solution, long LoadMs)> GetOrLoadSolutionAsync(
+            string projectOrSolutionPath,
+            CancellationToken ct = default) => throw ex;
     }
 }

@@ -6,7 +6,7 @@ using RoslynMcp.Core.Workspace;
 
 namespace RoslynMcp.Core.Analysis;
 
-public sealed class CompletionService(WorkspaceManager workspaceManager)
+public sealed class CompletionService(IWorkspaceManager workspaceManager)
 {
     private static readonly SymbolDisplayFormat SignatureFormat = new(
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
@@ -70,7 +70,28 @@ public sealed class CompletionService(WorkspaceManager workspaceManager)
             return CompletionResult.FromError(
                 "Could not find a .csproj or .sln file. Provide a 'file' inside a C# project.");
 
-        var (solution, loadMs) = await workspaceManager.GetOrLoadSolutionAsync(projectOrSln, ct);
+        Solution solution;
+        long loadMs;
+        try
+        {
+            (solution, loadMs) = await workspaceManager.GetOrLoadSolutionAsync(projectOrSln, ct);
+        }
+        catch (WorkspaceLoadException ex)
+        {
+            return CompletionResult.FromError(
+                ex.Message,
+                errorCode: ex.ErrorCode,
+                innerError: ex.InnerError,
+                exceptionDetail: ex.ExceptionDetail,
+                workspaceDiagnostics: ex.WorkspaceDiagnostics,
+                msbuildPath: ex.MsBuildPath,
+                msbuildSource: ex.MsBuildSource,
+                msbuildVersion: ex.MsBuildVersion,
+                hint: ex.GetGuidance(),
+                serverVersion: ServerRuntimeInfo.ServerVersion,
+                serverProcessId: ServerRuntimeInfo.ProcessId,
+                serverStartedAtUtc: ServerRuntimeInfo.StartedAtUtc);
+        }
 
         ITypeSymbol? typeSymbol;
         if (hasTypeName)
@@ -99,7 +120,10 @@ public sealed class CompletionService(WorkspaceManager workspaceManager)
             Members: members,
             TotalMembers: members.Methods.Count + members.Properties.Count +
                           members.Fields.Count + members.Events.Count,
-            WorkspaceLoadMs: loadMs > 0 ? loadMs : null);
+            WorkspaceLoadMs: loadMs > 0 ? loadMs : null,
+            ServerVersion: ServerRuntimeInfo.ServerVersion,
+            ServerProcessId: ServerRuntimeInfo.ProcessId,
+            ServerStartedAtUtc: ServerRuntimeInfo.StartedAtUtc);
     }
 
     private static async Task<object> ResolveTypeByNameAsync(

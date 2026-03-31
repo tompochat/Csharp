@@ -12,7 +12,7 @@ namespace RoslynMcp.Core.Workspace;
 /// Phase 1: single-file SyntaxTree cache.
 /// Phase 2: lazy MSBuildWorkspace loading for cross-file operations.
 /// </summary>
-public sealed class WorkspaceManager : IDisposable
+public sealed class WorkspaceManager : IWorkspaceManager, IDisposable
 {
     // ─── Phase 1: single-file SyntaxTree cache ───────────────────────────────
 
@@ -109,6 +109,7 @@ public sealed class WorkspaceManager : IDisposable
             return (cached.Solution, 0);
 
         await _loadLock.WaitAsync(ct);
+        var workspaceDiagnostics = new List<string>();
         try
         {
             // Double-check inside lock
@@ -123,6 +124,13 @@ public sealed class WorkspaceManager : IDisposable
                 // executing build targets. Required for correct type resolution.
                 ["DesignTimeBuild"] = "true",
             });
+            using var workspaceFailedRegistration = workspace.RegisterWorkspaceFailedHandler(args =>
+            {
+                lock (workspaceDiagnostics)
+                {
+                    workspaceDiagnostics.Add($"{args.Diagnostic.Kind}: {args.Diagnostic.Message}");
+                }
+            });
 
             Solution solution;
             if (key.EndsWith(".sln", StringComparison.OrdinalIgnoreCase))
@@ -136,6 +144,10 @@ public sealed class WorkspaceManager : IDisposable
             sw.Stop();
             _workspaceCache[key] = (workspace, solution);
             return (solution, sw.ElapsedMilliseconds);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw WorkspaceLoadException.Wrap(key, ex, workspaceDiagnostics);
         }
         finally
         {

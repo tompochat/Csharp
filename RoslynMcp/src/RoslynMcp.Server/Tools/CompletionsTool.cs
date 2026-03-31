@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using ModelContextProtocol.Server;
 using RoslynMcp.Core.Analysis;
+using RoslynMcp.Core.Workspace;
 
 namespace RoslynMcp.Server.Tools;
 
@@ -38,7 +39,20 @@ public sealed class CompletionsTool(CompletionService completionService)
         }
         catch (Exception ex)
         {
-            return JsonSerializer.Serialize(new { error = ex.Message }, JsonOptions);
+            return JsonSerializer.Serialize(new
+            {
+                error = ex.Message,
+                errorCode = "unhandled_completion_error",
+                innerError = WorkspaceLoadException.FlattenExceptionMessages(ex),
+                exceptionDetail = ex.ToString(),
+                msbuildPath = MsBuildRegistrationState.SelectedPath,
+                msbuildSource = MsBuildRegistrationState.SelectionSource,
+                msbuildVersion = MsBuildRegistrationState.SelectedVersion,
+                hint = "Try setting ROSLYN_MCP_MSBUILD_PATH to a known-good SDK or MSBuild folder and rerun the tool.",
+                serverVersion = ServerRuntimeInfo.ServerVersion,
+                serverProcessId = ServerRuntimeInfo.ProcessId,
+                serverStartedAtUtc = ServerRuntimeInfo.StartedAtUtc
+            }, JsonOptions);
         }
     }
 }
